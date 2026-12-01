@@ -153,7 +153,7 @@ class Buds:
         frame = encode(OP_AUTH_CHALLENGE, self.sn_next(), b"\x01" + self.challenge,
                        flags=0xC4)
         self.send(frame)
-        self.pump(2.5)
+        self.pump(1.5)
         return self.authenticated
 
     def target_info(self, seconds=20):
@@ -176,6 +176,27 @@ class Buds:
         if len(payload) < 3 or struct.unpack(">H", payload[1:3])[0] != cfg_id:
             return None
         return payload[3:]
+
+    def configs(self, ids, seconds=4):
+        """Read several config ids in a single round trip.
+
+        One GET carrying every id costs one exchange instead of one per id, which
+        is what keeps a polling session short enough not to fight the next one.
+        """
+        param = b"".join(struct.pack(">H", cfg) for cfg in ids)
+        self.send(encode(OP_GET_CONFIG, self.sn_next(), param))
+        out = {}
+        end = time.time() + seconds
+        while time.time() < end and len(out) < len(ids):
+            self.pump(min(1.0, end - time.time()))
+            for frame in self.rx:
+                if frame[4] != OP_GET_CONFIG_RESP:
+                    continue
+                payload = frame[7:-1][2:]
+                if len(payload) >= 3:
+                    cfg = struct.unpack(">H", payload[1:3])[0]
+                    out[cfg] = payload[3:]
+        return out
 
     def set_noise(self, mode, seconds=6):
         """ANC é SET_TARGET_INFO (0x08) atributo 4: 02 04 <mode>.

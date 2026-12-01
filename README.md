@@ -55,6 +55,34 @@ reads back correctly while the DSP never switches — an easy trap to fall into.
 
 Protocol details, byte for byte, in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
+## Troubleshooting
+
+**The earbuds do not appear in a scan.** They only advertise right after a pairing
+reset (both buds in the case, lid open, hold the case button until the LED changes
+pattern). A unit that still holds a link key for this host does not advertise at
+all — it beacons a resolvable private address and waits to be called, and since the
+host's key is gone, nobody calls.
+
+**Pairing from a script fails with `org.bluez.Error.AuthenticationCanceled`.**
+`bluetoothctl pair` run without a TTY has nowhere to answer the prompt, so BlueZ
+cancels. Use the agent that ships here:
+
+```bash
+python3 tools/pair-agent.py 54:84:50:0B:78:F8 --wait 180
+```
+
+It registers a real `org.bluez.Agent1`, auto-accepts the numeric comparison, then
+pairs, trusts and connects.
+
+**Battery reads but the EQ/noise rows stay empty.** One id per request: this
+firmware answers only the first id of a multi-id `GET_DEVICE_CONFIG`, so a full
+read costs ~2 s per id. The bar poll only asks for battery; the configs are read
+when the panel opens.
+
+**Nothing reads and the channel answers `ECONNREFUSED`.** Another host holds the
+control channel. The earbuds serve it to one host at a time — turn the phone's
+Bluetooth off once and it opens, even while LDAC is streaming.
+
 ## Requirements
 
 - BlueZ with the earbuds paired (pair them with `bluetoothctl` once)

@@ -28,6 +28,12 @@ Other vendor services on the same unit, for reference:
 | Xiaomi notify | `0000ff01-…` | 8 |
 | HFP / HSP | `0x111e` / `0x1108` | 1 / 2 |
 
+**The `fd2d` record is not always there.** After a factory reset and re-pair, one
+6 Pro dropped the `fd2d` record from SDP entirely — neither the public browse group
+(`0x1002`) nor a `0x0100` pattern lists it — while the channel **24** kept working.
+Service discovery is therefore a hint, not a requirement: probe the known channels
+(24 / 29 / 6) and keep the one whose SAFER+ handshake completes.
+
 `sdptool` is not installed on current Arch and `/var/lib/bluetooth` is
 root-only, so `sdp_probe.py` speaks SDP itself: L2CAP PSM 1,
 `ServiceSearchAttributeRequest`, browse group `0x1002`, attribute range

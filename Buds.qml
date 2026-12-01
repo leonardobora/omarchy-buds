@@ -68,7 +68,7 @@ Panel {
   Component.onCompleted: console.log("omarchy-buds: UI carregada")
 
   // abrir o painel é motivo para reler na hora (a barra já tem o poll de 20s)
-  onOpenedChanged: if (opened) root.refresh()
+  onOpenedChanged: if (opened) root.refresh(true)
 
   // ------------------------------------------------------------ barra (botão)
   WidgetButton {
@@ -87,8 +87,12 @@ Panel {
   }
 
   // ------------------------------------------------------------------ bridge
-  function refresh() {
-    if (!getProc.running) getProc.running = true
+  // Leitura barata (só bateria) no poll; completa quando o painel abre, para o
+  // firmware não gastar 2 s por config id a cada ciclo.
+  function refresh(full) {
+    if (getProc.running) return
+    getProc.command = ["/usr/bin/python3", scriptPath, "--once"].concat(full ? ["--full"] : [])
+    getProc.running = true
   }
 
   function parseState(text) {
@@ -202,7 +206,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.parseAck(text)
     }
-    onExited: root.refresh()
+    onExited: root.refresh(true)
   }
 
   Timer {

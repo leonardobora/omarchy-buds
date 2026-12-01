@@ -40,7 +40,8 @@ XIAOMI_VID = 0x2717
 NAME_HINTS = ("redmi buds", "xiaomi buds")
 CACHE_DIR = os.path.expanduser("~/.cache/omarchy-buds")
 CACHE_FILE = os.path.join(CACHE_DIR, "device.json")
-FALLBACK_CHANNEL = 24
+CANDIDATE_CHANNELS = (24, 29, 6)   # 6 Pro, 6 Lite, 6 Play
+FALLBACK_CHANNEL = CANDIDATE_CHANNELS[0]
 POLL_SECONDS = 20
 CFG_EQ = 0x0007
 CFG_GESTURES = 0x0002
@@ -138,6 +139,15 @@ def resolve(deep=True):
             if found:
                 return mac, name, True
 
+    # SDP can be slow right after pairing: if a connected paired device looks
+    # like ours, use it rather than reporting "not connected" and hiding the widget
+    for mac, name, connected in devices:
+        if connected and any(hint in name.lower() for hint in NAME_HINTS):
+            found, channel = vendor_service(mac)
+            if found and channel:
+                save_cache(mac=mac, name=name, channel=channel)
+            return mac, name, True
+
     # never open a channel on a name alone: name is a hint for --status only
     if not deep:
         for mac, name, connected in devices:
@@ -148,12 +158,26 @@ def resolve(deep=True):
     return None, None, False
 
 
-def vendor_channel(mac):
+def vendor_channels(mac):
+    """Channels to try, best first.
+
+    A factory-reset unit drops its `fd2d` record from SDP entirely while still
+    serving the channel (observed on the 6 Pro after re-pairing), so SDP being
+    silent proves nothing: probe the known channels and keep the one that
+    authenticates.
+    """
     found, channel = vendor_service(mac)
+    ordered = []
+    for candidate in (channel, load_cache().get("channel"), *CANDIDATE_CHANNELS):
+        if candidate and candidate not in ordered:
+            ordered.append(candidate)
     if found and channel:
         save_cache(channel=channel)
-        return channel
-    return load_cache().get("channel") or FALLBACK_CHANNEL
+    return ordered
+
+
+def vendor_channel(mac):
+    return vendor_channels(mac)[0]
 
 
 # ---------------------------------------------------------------- session
@@ -164,12 +188,12 @@ def gestures(raw):
     return [[raw[i], raw[i + 1], raw[i + 2]] for i in range(0, len(raw) - 2, 3)]
 
 
-def read_once(mac, channel):
+def _read_session(mac, channel, full):
     b = Buds(mac, channel)
     b.connect()
     try:
         if not b.handshake():
-            return {"connected": True, "error": "authentication failed"}
+            return None      # opened but silent: not this channel, try the next
         attrs = b.target_info(15) or {}
         out = {"connected": True}
 
@@ -195,20 +219,37 @@ def read_once(mac, channel):
             name = name.decode("utf-8", "replace").strip("\x00")
             out["name"] = name
         if out.get("vid") == XIAOMI_VID:
-            save_cache(mac=mac, name=out.get("name"))
+            save_cache(mac=mac, name=out.get("name"), channel=channel)
+            out["channel"] = channel
 
-        eq = b.config(CFG_EQ)
-        if eq:
-            out["eq"] = eq[0]
-        noise = b.config(CFG_NOISE)
-        if noise:
-            out["noise"] = noise[0]
-        found = b.config(CFG_GESTURES)
-        if found:
-            out["gestures"] = gestures(found)
+        if full:
+            # One id per request: this firmware answers only the first id of a
+            # multi-id GET. ~2 s each, so only the panel pays for them.
+            eq = b.config(CFG_EQ)
+            if eq:
+                out["eq"] = eq[0]
+            noise = b.config(CFG_NOISE)
+            if noise:
+                out["noise"] = noise[0]
         return out
     finally:
         b.close()
+
+
+def read_once(mac, channels, full=False):
+    """Read from whichever channel answers the handshake; remember the winner."""
+    last = None
+    for channel in channels:
+        try:
+            out = _read_session(mac, channel, full)
+        except Exception as error:   # EBUSY on a just-closed channel, refused, etc.
+            last = error
+            continue
+        if out:
+            return out
+    if last is not None:
+        raise last
+    return {"connected": True, "error": "no channel answered the handshake"}
 
 
 def apply(mac, channel, command):
@@ -262,6 +303,7 @@ def main():
         return 1
 
     once = "--once" in sys.argv
+    full = "--full" in sys.argv
     for flag, is_noise in (("--set-noise", True), ("--set-eq", False)):
         if flag in sys.argv:
             value = int(sys.argv[sys.argv.index(flag) + 1])
@@ -300,11 +342,8 @@ def main():
         elif not connected:
             emit({"connected": False, "name": name})
         else:
-            channel = vendor_channel(mac)
             try:
-                result = read_once(mac, channel)
-                result["channel"] = channel
-                emit(result)
+                emit(read_once(mac, vendor_channels(mac), full))
             except Exception as error:
                 emit({"connected": True, "error": f"{type(error).__name__}: {error}"})
         if once:
